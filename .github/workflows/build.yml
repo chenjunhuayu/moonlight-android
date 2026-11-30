@@ -17,8 +17,13 @@ jobs:
       - name: Build
         run: |
           chmod +x gradlew
-          ./gradlew assembleNonRootDebug --no-daemon
+          ./gradlew assembleNonRootRelease --no-daemon \
+            -Pandroid.injected.signing.store.file=$RUNNER_TEMP/keystore.jks \
+            -Pandroid.injected.signing.store.password=${{ secrets.KS_PASS }} \
+            -Pandroid.injected.signing.key.alias=${{ secrets.KS_ALIAS }} \
+            -Pandroid.injected.signing.key.password=${{ secrets.KS_PASS }}
       - uses: actions/upload-artifact@v4
         with:
-          name: moonlight-debug-apk
-          path: app/build/outputs/apk/nonRoot/debug/*.apk
+          name: moonlight-apk
+          path: app/build/outputs/apk/nonRoot/release/*.apk
+
