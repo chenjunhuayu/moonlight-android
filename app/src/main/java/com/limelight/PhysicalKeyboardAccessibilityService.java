@@ -39,6 +39,18 @@ public class PhysicalKeyboardAccessibilityService extends AccessibilityService {
             if (currentPackage == null || !currentPackage.contains("limelight")) return false;
 
             final int action = event.getAction();
+            final int kc = event.getKeyCode();
+
+            // ROM 可能把物理 ESC 映射成 BACK，统一转成 Windows 的 ESC(VK 0x1B)
+            if (kc == KeyEvent.KEYCODE_ESCAPE || kc == KeyEvent.KEYCODE_BACK) {
+                if (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP) {
+                    byte escDir = (action == KeyEvent.ACTION_DOWN)
+                            ? KeyboardPacket.KEY_DOWN : KeyboardPacket.KEY_UP;
+                    MoonBridge.sendKeyboardInput((short) 0x1B, escDir, (byte) 0, (byte) 0);
+                    return true;
+                }
+                return false;
+            }
 
             if (action == KeyEvent.ACTION_MULTIPLE) {
                 String chars = event.getCharacters();
@@ -52,7 +64,7 @@ public class PhysicalKeyboardAccessibilityService extends AccessibilityService {
             if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) return false;
 
             if (translator == null) translator = new KeyboardTranslator();
-            short vk = translator.translate(event.getKeyCode(), event.getDeviceId());
+            short vk = translator.translate(kc, event.getDeviceId());
             if (vk == 0) return false;
 
             byte dir = (action == KeyEvent.ACTION_DOWN) ? KeyboardPacket.KEY_DOWN : KeyboardPacket.KEY_UP;
