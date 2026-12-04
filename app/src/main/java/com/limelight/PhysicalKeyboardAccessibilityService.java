@@ -12,6 +12,10 @@ public class PhysicalKeyboardAccessibilityService extends AccessibilityService {
     private KeyboardTranslator translator;
     private volatile String currentPackage = "";
 
+    // vivo 键盘的 Fn 键码（非标准 KEYCODE_FUNCTION）
+    private static final int KEYCODE_FN_VIVO = 521;
+    private boolean fnDown = false;
+
     @Override public void onServiceConnected() {}
 
     @Override
@@ -33,6 +37,23 @@ public class PhysicalKeyboardAccessibilityService extends AccessibilityService {
         return (byte) m;
     }
 
+    private static boolean isFnComboKey(int kc) {
+        return (kc >= KeyEvent.KEYCODE_1 && kc <= KeyEvent.KEYCODE_9)
+                || kc == KeyEvent.KEYCODE_0
+                || kc == KeyEvent.KEYCODE_MINUS
+                || kc == KeyEvent.KEYCODE_EQUALS;
+    }
+
+    private static short fnComboToVk(int kc) {
+        if (kc >= KeyEvent.KEYCODE_1 && kc <= KeyEvent.KEYCODE_9) {
+            return (short) (0x70 + (kc - KeyEvent.KEYCODE_1));   // F1..F9
+        }
+        if (kc == KeyEvent.KEYCODE_0)       return (short) 0x79;  // F10
+        if (kc == KeyEvent.KEYCODE_MINUS)   return (short) 0x7A;  // F11
+        if (kc == KeyEvent.KEYCODE_EQUALS)  return (short) 0x7B;  // F12
+        return 0;
+    }
+
     @Override
     protected boolean onKeyEvent(KeyEvent event) {
         try {
@@ -41,7 +62,26 @@ public class PhysicalKeyboardAccessibilityService extends AccessibilityService {
             final int action = event.getAction();
             final int kc = event.getKeyCode();
 
-            // ROM 可能把物理 ESC 映射成 BACK，统一转成 Windows 的 ESC(VK 0x1B)
+            // vivo 的 Fn 键：只记录状态，不发给远端
+            if (kc == KEYCODE_FN_VIVO) {
+                if (action == KeyEvent.ACTION_DOWN) fnDown = true;
+                else if (action == KeyEvent.ACTION_UP) fnDown = false;
+                return true;
+            }
+
+            // Fn + 数字/符号 → F1~F12
+            if (fnDown && isFnComboKey(kc)) {
+                if (action == KeyEvent.ACTION_DOWN) {
+                    short fkey = fnComboToVk(kc);
+                    if (fkey != 0) {
+                        MoonBridge.sendKeyboardInput(fkey, KeyboardPacket.KEY_DOWN, (byte) 0, (byte) 0);
+                        MoonBridge.sendKeyboardInput(fkey, KeyboardPacket.KEY_UP, (byte) 0, (byte) 0);
+                    }
+                }
+                return true;   // DOWN/UP 都吃掉，避免远端收到孤立按键
+            }
+
+            // ROM 把 ESC 映射成 BACK，统一转成 Windows 的 ESC(VK 0x1B)
             if (kc == KeyEvent.KEYCODE_ESCAPE || kc == KeyEvent.KEYCODE_BACK) {
                 if (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP) {
                     byte escDir = (action == KeyEvent.ACTION_DOWN)
