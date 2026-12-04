@@ -9,11 +9,28 @@ import com.limelight.nvstream.input.KeyboardPacket;
 import com.limelight.nvstream.jni.MoonBridge;
 
 public class PhysicalKeyboardAccessibilityService extends AccessibilityService {
+
     private KeyboardTranslator translator;
     private volatile String currentPackage = "";
 
-    // vivo 键盘的 Fn 键码（非标准 KEYCODE_FUNCTION）
-    private static final int KEYCODE_FN_VIVO = 521;
+    // ===== vivo 键盘按键码 =====
+    private static final int KC_FN_VIVO       = 521;
+    private static final int KC_SYSQR         = 120;   // 全屏截屏
+    private static final int KC_SCREEN_REC    = 527;   // 录屏
+    private static final int KC_APP1          = 523;
+    private static final int KC_APP2          = 524;
+    private static final int KC_AGENT         = 543;   // AI 助手
+    private static final int KC_GLOBAL_SEARCH = 528;   // 搜索
+
+    // ===== Windows 虚拟键码（全部 < 0x80，可安全直发） =====
+    private static final int VK_LWIN     = 0x5B;
+    private static final int VK_SHIFT    = 0x10;
+    private static final int VK_ESCAPE   = 0x1B;
+    private static final int VK_SNAPSHOT = 0x2C;
+    private static final int VK_T        = 0x54;
+    private static final int VK_R        = 0x52;
+    private static final int VK_S        = 0x53;
+
     private boolean fnDown = false;
 
     @Override public void onServiceConnected() {}
@@ -27,6 +44,33 @@ public class PhysicalKeyboardAccessibilityService extends AccessibilityService {
     }
 
     @Override public void onInterrupt() {}
+
+    // ===== 工具方法 =====
+    private static void sendVk(int vk, boolean down) {
+        MoonBridge.sendKeyboardInput((short) vk,
+                down ? KeyboardPacket.KEY_DOWN : KeyboardPacket.KEY_UP, (byte) 0, (byte) 0);
+    }
+
+    private static void tap(int vk) {
+        sendVk(vk, true);
+        sendVk(vk, false);
+    }
+
+    private static void combo2(int mod, int key) {
+        sendVk(mod, true);
+        sendVk(key, true);
+        sendVk(key, false);
+        sendVk(mod, false);
+    }
+
+    private static void combo3(int mod1, int mod2, int key) {
+        sendVk(mod1, true);
+        sendVk(mod2, true);
+        sendVk(key, true);
+        sendVk(key, false);
+        sendVk(mod2, false);
+        sendVk(mod1, false);
+    }
 
     private byte modifiersFromMetaState(int meta) {
         int m = 0;
@@ -45,13 +89,19 @@ public class PhysicalKeyboardAccessibilityService extends AccessibilityService {
     }
 
     private static short fnComboToVk(int kc) {
-        if (kc >= KeyEvent.KEYCODE_1 && kc <= KeyEvent.KEYCODE_9) {
-            return (short) (0x70 + (kc - KeyEvent.KEYCODE_1));   // F1..F9
-        }
-        if (kc == KeyEvent.KEYCODE_0)       return (short) 0x79;  // F10
-        if (kc == KeyEvent.KEYCODE_MINUS)   return (short) 0x7A;  // F11
-        if (kc == KeyEvent.KEYCODE_EQUALS)  return (short) 0x7B;  // F12
+        if (kc >= KeyEvent.KEYCODE_1 && kc <= KeyEvent.KEYCODE_9)
+            return (short) (0x70 + (kc - KeyEvent.KEYCODE_1));
+        if (kc == KeyEvent.KEYCODE_0)      return (short) 0x79;
+        if (kc == KeyEvent.KEYCODE_MINUS)  return (short) 0x7A;
+        if (kc == KeyEvent.KEYCODE_EQUALS) return (short) 0x7B;
         return 0;
+    }
+
+    /** 需要接管的顶排键（其余一律放行给安卓） */
+    private static boolean isHandledTopRowKey(int kc) {
+        return kc == KC_SYSQR || kc == KC_SCREEN_REC
+                || kc == KC_APP1 || kc == KC_APP2 || kc == KC_AGENT
+                || kc == KC_GLOBAL_SEARCH;
     }
 
     @Override
@@ -62,36 +112,50 @@ public class PhysicalKeyboardAccessibilityService extends AccessibilityService {
             final int action = event.getAction();
             final int kc = event.getKeyCode();
 
-            // vivo 的 Fn 键：只记录状态，不发给远端
-            if (kc == KEYCODE_FN_VIVO) {
+            // 1. Fn 状态
+            if (kc == KC_FN_VIVO) {
                 if (action == KeyEvent.ACTION_DOWN) fnDown = true;
                 else if (action == KeyEvent.ACTION_UP) fnDown = false;
                 return true;
             }
 
-            // Fn + 数字/符号 → F1~F12
+            // 2. Fn + 数字/符号 → F1~F12
             if (fnDown && isFnComboKey(kc)) {
                 if (action == KeyEvent.ACTION_DOWN) {
                     short fkey = fnComboToVk(kc);
-                    if (fkey != 0) {
-                        MoonBridge.sendKeyboardInput(fkey, KeyboardPacket.KEY_DOWN, (byte) 0, (byte) 0);
-                        MoonBridge.sendKeyboardInput(fkey, KeyboardPacket.KEY_UP, (byte) 0, (byte) 0);
-                    }
+                    if (fkey != 0) tap(fkey);
                 }
-                return true;   // DOWN/UP 都吃掉，避免远端收到孤立按键
+                return true;
             }
 
-            // ROM 把 ESC 映射成 BACK，统一转成 Windows 的 ESC(VK 0x1B)
+            // 3. ESC / BACK → Windows ESC
             if (kc == KeyEvent.KEYCODE_ESCAPE || kc == KeyEvent.KEYCODE_BACK) {
                 if (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP) {
-                    byte escDir = (action == KeyEvent.ACTION_DOWN)
-                            ? KeyboardPacket.KEY_DOWN : KeyboardPacket.KEY_UP;
-                    MoonBridge.sendKeyboardInput((short) 0x1B, escDir, (byte) 0, (byte) 0);
+                    sendVk(VK_ESCAPE, action == KeyEvent.ACTION_DOWN);
                     return true;
                 }
                 return false;
             }
 
+            // 4. 顶排键（只处理这几个）
+            if (isHandledTopRowKey(kc)) {
+                if (action == KeyEvent.ACTION_DOWN) {
+                    switch (kc) {
+                        case KC_SYSQR:         tap(VK_SNAPSHOT);                return true; // 全屏截屏
+                        case KC_SCREEN_REC:    combo3(VK_LWIN, VK_SHIFT, VK_R); return true; // 录屏
+                        case KC_GLOBAL_SEARCH: combo2(VK_LWIN, VK_S);           return true; // 搜索
+                        case KC_APP1:          return true;   // 吃掉
+                        case KC_APP2:          return true;   // 吃掉
+                        case KC_AGENT:         return true;   // AI 助手，吃掉
+                        default: break;
+                    }
+                }
+                return action == KeyEvent.ACTION_UP;
+            }
+
+            // 其余键（含框选截屏/音量/亮度/触摸板）继续走默认逻辑，保留本地行为
+
+            // 5. 输入法提交的文本
             if (action == KeyEvent.ACTION_MULTIPLE) {
                 String chars = event.getCharacters();
                 if (chars != null && !chars.isEmpty()) {
@@ -103,12 +167,15 @@ public class PhysicalKeyboardAccessibilityService extends AccessibilityService {
 
             if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) return false;
 
+            // 6. 普通按键（带修饰键）
             if (translator == null) translator = new KeyboardTranslator();
             short vk = translator.translate(kc, event.getDeviceId());
             if (vk == 0) return false;
 
-            byte dir = (action == KeyEvent.ACTION_DOWN) ? KeyboardPacket.KEY_DOWN : KeyboardPacket.KEY_UP;
-            MoonBridge.sendKeyboardInput(vk, dir, modifiersFromMetaState(event.getMetaState()), (byte) 0);
+            byte mod = modifiersFromMetaState(event.getMetaState());
+            MoonBridge.sendKeyboardInput(vk,
+                    action == KeyEvent.ACTION_DOWN ? KeyboardPacket.KEY_DOWN : KeyboardPacket.KEY_UP,
+                    mod, (byte) 0);
             return true;
         } catch (Throwable t) {
             return false;
